@@ -275,9 +275,25 @@ jobs:
           [options]
           direct-server = 'Y'
           direct-access-port = '21118'
+          approve-mode = 'password'
+          verification-method = 'use-permanent-password'
           allow-auto-disconnect = 'N'
           TOML
           chmod 600 "$RD_CONFIG_DIR/RustDesk2.toml"
+
+          # RustDesk documents --password as an admin/root operation.
+          # Put the same direct-access/password policy in the service account config too.
+          RD_ROOT_CONFIG_DIR="/var/root/Library/Preferences/com.carriez.RustDesk"
+          sudo mkdir -p "$RD_ROOT_CONFIG_DIR"
+          sudo tee "$RD_ROOT_CONFIG_DIR/RustDesk2.toml" >/dev/null <<'TOML'
+          [options]
+          direct-server = 'Y'
+          direct-access-port = '21118'
+          approve-mode = 'password'
+          verification-method = 'use-permanent-password'
+          allow-auto-disconnect = 'N'
+          TOML
+          sudo chmod 600 "$RD_ROOT_CONFIG_DIR/RustDesk2.toml"
 
           RD_BIN="/Applications/RustDesk.app/Contents/MacOS/rustdesk"
           if [[ ! -x "$RD_BIN" ]]; then
@@ -295,13 +311,13 @@ jobs:
           open -a /Applications/RustDesk.app
           sleep 15
 
-          # Configure the unattended password without printing it.
-          if "$RD_BIN" --password "$RUSTDESK_PASSWORD" >/dev/null 2>&1; then
-            echo "RustDesk password configuration command completed."
-          elif sudo "$RD_BIN" --password "$RUSTDESK_PASSWORD" >/dev/null 2>&1; then
-            echo "RustDesk password configuration command completed with elevated privileges."
+          # The RustDesk FAQ marks --password as an admin/root-only operation.
+          # Set it as root so the service authenticates with the same permanent password.
+          if sudo "$RD_BIN" --password "$RUSTDESK_PASSWORD" >/dev/null 2>&1; then
+            echo "RustDesk permanent password configured with administrator privileges."
           else
-            echo "RustDesk password CLI configuration did not confirm success."
+            echo "RustDesk permanent password configuration failed with administrator privileges."
+            exit 1
           fi
 
           RD_ID="$("$RD_BIN" --get-id 2>/dev/null | tr -d '\r\n' || true)"
