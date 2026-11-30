@@ -307,18 +307,66 @@ jobs:
             sudo "$FWCTL" --unblockapp /Applications/RustDesk.app || true
           fi
 
-          echo "Launching RustDesk in the logged-in GUI session..."
-          open -a /Applications/RustDesk.app
-          sleep 15
-
-          # The RustDesk FAQ marks --password as an admin/root-only operation.
-          # Set it as root so the service authenticates with the same permanent password.
+          # Set the permanent password for both the logged-in user and the root service account.
+          # Keep the secret masked and never print it.
+          if "$RD_BIN" --password "$RUSTDESK_PASSWORD" >/dev/null 2>&1; then
+            echo "RustDesk user-session permanent password configured."
+          else
+            echo "RustDesk user-session password command did not confirm success; root configuration will still be attempted."
+          fi
           if sudo "$RD_BIN" --password "$RUSTDESK_PASSWORD" >/dev/null 2>&1; then
-            echo "RustDesk permanent password configured with administrator privileges."
+            echo "RustDesk administrator/service permanent password configured."
           else
             echo "RustDesk permanent password configuration failed with administrator privileges."
             exit 1
           fi
+
+          # macOS 26 Tahoe can deny screen capture when RustDesk is launched from
+          # a LaunchAgent/runner process. Start it from Terminal.app instead:
+          # Terminal has Screen Recording approval on hosted macOS runner images.
+          # A detached screen session preserves Terminal as the responsible process.
+          RD_SERVER_SCRIPT="$RUNNER_TEMP/start-rustdesk-server.sh"
+          TERMINAL_CAPTURE="$RUNNER_TEMP/terminal-screen-test.png"
+          TERMINAL_CAPTURE_STATUS="$RUNNER_TEMP/terminal-screen-test.status"
+          TERMINAL_CAPTURE_ERROR="$RUNNER_TEMP/terminal-screen-test.err"
+
+          cat > "$RD_SERVER_SCRIPT" <<'SCRIPT'
+          #!/bin/bash
+          set +e
+          /usr/sbin/screencapture -x "$TERMINAL_CAPTURE" 2>"$TERMINAL_CAPTURE_ERROR"
+          echo "$?" > "$TERMINAL_CAPTURE_STATUS"
+          exec /usr/bin/screen -DmS rustdesk-server "$RD_BIN" --server
+          SCRIPT
+          chmod 700 "$RD_SERVER_SCRIPT"
+
+          TERM_COMMAND="RD_BIN='$RD_BIN' TERMINAL_CAPTURE='$TERMINAL_CAPTURE' TERMINAL_CAPTURE_STATUS='$TERMINAL_CAPTURE_STATUS' TERMINAL_CAPTURE_ERROR='$TERMINAL_CAPTURE_ERROR' /bin/bash '$RD_SERVER_SCRIPT'"
+          echo "Launching RustDesk server through Terminal.app to preserve macOS 26 screen-capture attribution..."
+          osascript -e 'tell application "Terminal" to activate' \
+            -e "tell application \"Terminal\" to do script \"$TERM_COMMAND\""
+
+          CAPTURE_READY=0
+          for attempt in $(seq 1 20); do
+            if [[ -f "$TERMINAL_CAPTURE_STATUS" ]]; then
+              CAPTURE_READY=1
+              break
+            fi
+            sleep 1
+          done
+          if [[ "$CAPTURE_READY" -eq 1 ]]; then
+            echo "Terminal-attributed screen capture exit code: $(cat "$TERMINAL_CAPTURE_STATUS")"
+            if [[ -s "$TERMINAL_CAPTURE" ]]; then
+              echo "Terminal-attributed screen capture file size: $(stat -f%z "$TERMINAL_CAPTURE") bytes"
+            else
+              echo "Terminal-attributed screen capture did not create a non-empty image."
+            fi
+          else
+            echo "Terminal-attributed screen capture diagnostic did not finish in time."
+            cat "$TERMINAL_CAPTURE_ERROR" 2>/dev/null || true
+          fi
+
+          sleep 5
+          echo "RustDesk server process launched from Terminal:"
+          pgrep -afil 'RustDesk.*--server|rustdesk.*--server' || true
 
           RD_ID="$("$RD_BIN" --get-id 2>/dev/null | tr -d '\r\n' || true)"
           echo "RustDesk ID: ${RD_ID:-not returned}"
@@ -413,21 +461,23 @@ jobs:
             echo "- Project directory: `$PROJECT_DIR`"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Check macOS screen-capture capability (diagnostic only)
+      - name: Verify Terminal-attributed macOS screen capture
         shell: bash
         run: |
           set -Eeuo pipefail
-          SCREENSHOT="$RUNNER_TEMP/desktop-diagnostic.png"
-          if screencapture -x "$SCREENSHOT" >/dev/null 2>&1 && [[ -s "$SCREENSHOT" ]]; then
+          SCREENSHOT="$RUNNER_TEMP/terminal-screen-test.png"
+          STATUS_FILE="$RUNNER_TEMP/terminal-screen-test.status"
+          if [[ -s "$SCREENSHOT" && -f "$STATUS_FILE" && "$(cat "$STATUS_FILE")" == "0" ]]; then
             SIZE="$(stat -f%z "$SCREENSHOT")"
-            echo "macOS screencapture command produced a file ($SIZE bytes)."
-            echo "This does not by itself prove RustDesk has Screen Recording permission."
-            echo "- macOS screencapture utility: **PASS** (file created; RustDesk TCC permissions remain unverified)" >> "$GITHUB_STEP_SUMMARY"
+            echo "Terminal.app screen-capture test succeeded ($SIZE bytes)."
+            echo "RustDesk --server is launched from Terminal.app to use this TCC identity."
+            echo "- Terminal-attributed screen capture: **PASS** ($SIZE bytes)" >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "macOS screencapture utility could not produce a screenshot."
-            echo "- macOS screencapture utility: **FAIL**" >> "$GITHUB_STEP_SUMMARY"
+            echo "Terminal-attributed screen capture test did not pass."
+            cat "$RUNNER_TEMP/terminal-screen-test.err" 2>/dev/null || true
+            echo "- Terminal-attributed screen capture: **WARNING** (screen sharing may still remain black)" >> "$GITHUB_STEP_SUMMARY"
           fi
-          rm -f "$SCREENSHOT"
+          rm -f "$SCREENSHOT" "$STATUS_FILE" "$RUNNER_TEMP/terminal-screen-test.err"
 
       - name: Keep the development session alive
         shell: bash
