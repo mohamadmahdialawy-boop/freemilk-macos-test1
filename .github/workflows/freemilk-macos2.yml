@@ -358,11 +358,18 @@ jobs:
 
           echo "Testing general HTTPS access..."
           GENERAL_STATUS="$(curl --silent --show-error --output /dev/null --write-out "%{http_code}" --location --connect-timeout 10 --max-time 25 https://api.github.com/zen || true)"
-          if [[ ! "$GENERAL_STATUS" =~ ^2[0-9][0-9]$ ]]; then
-            echo "General HTTPS connectivity check failed (HTTP $GENERAL_STATUS)."
+          if [[ "$GENERAL_STATUS" =~ ^2[0-9][0-9]$ ]]; then
+            echo "General HTTPS request: PASS (HTTP $GENERAL_STATUS from api.github.com)"
+            echo "- General HTTPS request: **PASS** (HTTP $GENERAL_STATUS from api.github.com)" >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$GENERAL_STATUS" =~ ^[0-9]{3}$ && "$GENERAL_STATUS" != "000" ]]; then
+            echo "api.github.com responded HTTP $GENERAL_STATUS. Recording a network-policy warning and continuing the remote session."
+            echo "A non-2xx response from this endpoint does not by itself mean the Mac has no network connection."
+            echo "- General HTTPS request: **WARNING** (HTTP $GENERAL_STATUS from api.github.com; remote session continues)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No HTTP response from api.github.com (status $GENERAL_STATUS). General HTTPS connectivity could not be established."
+            echo "- General HTTPS request: **FAIL** (no HTTP response)" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
-          echo "General internet access: PASS (HTTP $GENERAL_STATUS from api.github.com)"
 
           echo "Testing Claude website endpoint separately..."
           CLAUDE_STATUS="$(curl --silent --show-error --output /dev/null --write-out "%{http_code}" --location --connect-timeout 10 --max-time 30 -A 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36' https://claude.ai/ || true)"
